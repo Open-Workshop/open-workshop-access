@@ -9,6 +9,7 @@ from open_workshop_access.routers.context import router as context_router
 from open_workshop_access.routers.mods import router as mods_router
 from open_workshop_access.routers.modpacks import router as modpacks_router
 from open_workshop_access.routers.profile import router as profile_router
+from open_workshop_access.telemetry import setup_telemetry
 
 
 app = FastAPI(
@@ -23,6 +24,8 @@ app = FastAPI(
     },
     docs_url="/",
 )
+
+setup_telemetry(app)
 
 
 @app.get("/healthz", include_in_schema=False)

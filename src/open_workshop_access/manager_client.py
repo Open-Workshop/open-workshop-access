@@ -1,15 +1,12 @@
 from __future__ import annotations
 
 import asyncio
-import os
-import ssl
 from dataclasses import dataclass
-from functools import lru_cache
+from http.cookiejar import CookieJar, DefaultCookiePolicy
 from threading import Lock
 from time import monotonic
 
 import httpx
-import certifi
 from fastapi import Request
 
 from open_workshop_access import settings as config
@@ -41,14 +38,19 @@ class ManagerCallbackError(RuntimeError):
         self.status_code = status_code
 
 
-@lru_cache(maxsize=1)
-def _verified_ssl_context() -> ssl.SSLContext:
-    """Reuse HTTPX's verified trust store instead of reloading it per request."""
-    if os.environ.get("SSL_CERT_FILE"):
-        return ssl.create_default_context(cafile=os.environ["SSL_CERT_FILE"])
-    if os.environ.get("SSL_CERT_DIR"):
-        return ssl.create_default_context(capath=os.environ["SSL_CERT_DIR"])
-    return ssl.create_default_context(cafile=certifi.where())
+class _RejectResponseCookies(DefaultCookiePolicy):
+    """Do not share a Manager response's cookies with other users."""
+
+    def set_ok(self, cookie, request):
+        return False
+
+
+def create_manager_http_client() -> httpx.AsyncClient:
+    """Create a pooled client; authentication cookies belong to each request."""
+    return httpx.AsyncClient(
+        timeout=httpx.Timeout(float(config.REQUEST_TIMEOUT_SECONDS)),
+        cookies=CookieJar(policy=_RejectResponseCookies()),
+    )
 
 
 def _session_cookies(request: Request) -> dict[str, str]:
@@ -146,17 +148,15 @@ async def _request_manager_context(
 
     url = config.MANAGER_URL.rstrip("/") + "/internal/access/context"
     headers = {"Authorization": f"Bearer {config.ACCESS_CALLBACK_TOKEN}"}
-    timeout = httpx.Timeout(float(config.REQUEST_TIMEOUT_SECONDS))
-
     try:
-        async with httpx.AsyncClient(timeout=timeout, verify=_verified_ssl_context()) as client:
-            post_kwargs: dict[str, object] = {
-                "headers": headers,
-                "cookies": _session_cookies(request),
-            }
-            if body is not None:
-                post_kwargs["json"] = body
-            response = await client.post(url, **post_kwargs)
+        post_kwargs: dict[str, object] = {
+            "headers": headers,
+            "cookies": _session_cookies(request),
+        }
+        if body is not None:
+            post_kwargs["json"] = body
+        outgoing = httpx.Request("POST", url, **post_kwargs)
+        response = await request.app.state.manager_http_client.send(outgoing)
     except httpx.TimeoutException as exc:  # pragma: no cover - network timeout
         raise ManagerCallbackError(
             f"Manager callback timed out: {exc}",

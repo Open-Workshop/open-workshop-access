@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 
@@ -12,7 +14,15 @@ from open_workshop_access.routers.profile import router as profile_router
 from open_workshop_access.telemetry import setup_telemetry
 
 
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    async with manager_client.create_manager_http_client() as client:
+        app.state.manager_http_client = client
+        yield
+
+
 app = FastAPI(
+    lifespan=lifespan,
     title="Open Workshop Access",
     contact={
         "name": "GitHub",

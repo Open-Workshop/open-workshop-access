@@ -1,11 +1,15 @@
 from __future__ import annotations
 
 import asyncio
+import os
+import ssl
 from dataclasses import dataclass
+from functools import lru_cache
 from threading import Lock
 from time import monotonic
 
 import httpx
+import certifi
 from fastapi import Request
 
 from open_workshop_access import settings as config
@@ -35,6 +39,16 @@ class ManagerCallbackError(RuntimeError):
     def __init__(self, message: str, *, status_code: int | None = None) -> None:
         super().__init__(message)
         self.status_code = status_code
+
+
+@lru_cache(maxsize=1)
+def _verified_ssl_context() -> ssl.SSLContext:
+    """Reuse HTTPX's verified trust store instead of reloading it per request."""
+    if os.environ.get("SSL_CERT_FILE"):
+        return ssl.create_default_context(cafile=os.environ["SSL_CERT_FILE"])
+    if os.environ.get("SSL_CERT_DIR"):
+        return ssl.create_default_context(capath=os.environ["SSL_CERT_DIR"])
+    return ssl.create_default_context(cafile=certifi.where())
 
 
 def _session_cookies(request: Request) -> dict[str, str]:
@@ -135,7 +149,7 @@ async def _request_manager_context(
     timeout = httpx.Timeout(float(config.REQUEST_TIMEOUT_SECONDS))
 
     try:
-        async with httpx.AsyncClient(timeout=timeout) as client:
+        async with httpx.AsyncClient(timeout=timeout, verify=_verified_ssl_context()) as client:
             post_kwargs: dict[str, object] = {
                 "headers": headers,
                 "cookies": _session_cookies(request),

@@ -106,8 +106,10 @@ tests/
 
 ```bash
 python3 -m venv venv
-./venv/bin/pip install -r requirements.txt
+./venv/bin/pip install -r requirements.lock
 ```
+
+Для обновления зависимостей под Python 3.10 используйте `uv pip compile requirements.txt --python-version 3.10 --output-file requirements.lock`, затем запустите тесты.
 
 ## Запуск
 

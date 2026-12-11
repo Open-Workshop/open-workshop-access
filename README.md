@@ -101,6 +101,14 @@ tests/
 | `REQUEST_TIMEOUT_SECONDS` | `30` | Таймаут callback-запроса к manager |
 | `MANAGER_CONTEXT_CACHE_TTL_SECONDS` | `1.0` | TTL in-memory кэша ответов manager callback; `0` отключает кэш |
 | `LOG_LEVEL` | `INFO` | Уровень логирования |
+| `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` | не задан | OTLP/gRPC адрес для трасс; без него трассировка выключена |
+| `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT` | не задан | OTLP/HTTP URL приёмника логов, включая `/v1/logs` |
+| `OTEL_SERVICE_NAME` | `open-workshop-access` | Имя сервиса в телеметрии |
+| `OTEL_DEPLOYMENT_ENVIRONMENT` | `production` | Окружение сервиса в телеметрии |
+
+Экспорт логов включается отдельно от трасс и сохраняет их связь с активным
+trace/span. Обычный вывод логов сохраняется. Если его уже собирает отдельный
+агент, настройте один путь доставки, чтобы не получить дубликаты в Elastic.
 
 ## Установка
 

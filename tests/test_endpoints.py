@@ -206,6 +206,25 @@ class ManagerContextCacheTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(third_context.owner_id, 2)
         self.assertEqual(request_mock.await_count, 2)
 
+    async def test_revoked_session_is_rechecked_after_cached_context_expires(self) -> None:
+        request = self.make_request()
+        now = 100.0
+        callback = AsyncMock(side_effect=[
+            make_context(authenticated=True, owner_id=7),
+            make_context(authenticated=False, owner_id=-1),
+        ])
+        with (
+            patch.object(manager_client.config, "MANAGER_CONTEXT_CACHE_TTL_SECONDS", 1.0),
+            patch.object(manager_client, "monotonic", side_effect=lambda: now),
+            patch.object(manager_client, "_request_manager_context", callback),
+        ):
+            self.assertTrue((await manager_client.fetch_manager_context(request)).authenticated)
+            now = 100.9
+            self.assertTrue((await manager_client.fetch_manager_context(request)).authenticated)
+            now = 101.0
+            self.assertFalse((await manager_client.fetch_manager_context(request)).authenticated)
+            self.assertEqual(callback.await_count, 2)
+
     async def test_cache_key_includes_requested_mod_ids(self) -> None:
         request = self.make_request()
         request_mock = AsyncMock(

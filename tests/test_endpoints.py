@@ -226,6 +226,115 @@ class ManagerContextCacheTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(second_context.mods[0].mod_id, 2)
         self.assertEqual(request_mock.await_count, 2)
 
+    async def test_cache_is_bounded_lru_and_keys_do_not_store_cookies(self) -> None:
+        request = self.make_request()
+        request_mock = AsyncMock(side_effect=[make_context(owner_id=i) for i in range(4)])
+        with (
+            patch.object(manager_client.config, "MANAGER_CONTEXT_CACHE_TTL_SECONDS", 60.0),
+            patch.object(manager_client.config, "MANAGER_CONTEXT_CACHE_MAX_ENTRIES", 2),
+            patch.object(manager_client.config, "MANAGER_CONTEXT_CACHE_MAX_BYTES", 100_000),
+            patch.object(manager_client, "_request_manager_context", request_mock),
+        ):
+            await manager_client.fetch_manager_context(request, mod_ids=[1])
+            await manager_client.fetch_manager_context(request, mod_ids=[2])
+            await manager_client.fetch_manager_context(request, mod_ids=[1])
+            await manager_client.fetch_manager_context(request, mod_ids=[3])
+            await manager_client.fetch_manager_context(request, mod_ids=[2])
+            self.assertEqual(request_mock.await_count, 4)
+            self.assertEqual(len(manager_client._manager_context_cache), 2)
+            self.assertLessEqual(manager_client._manager_context_cache_bytes, 100_000)
+            for key in manager_client._manager_context_cache:
+                self.assertIsInstance(key[0], bytes)
+                self.assertIsInstance(key[1], bytes)
+                self.assertNotIn("access-token", repr(key))
+                self.assertNotIn("refresh-token", repr(key))
+
+    async def test_oversized_context_is_not_cached(self) -> None:
+        request = self.make_request()
+        request_mock = AsyncMock(return_value=make_context(mods=[make_mod(i) for i in range(20)]))
+        with (
+            patch.object(manager_client.config, "MANAGER_CONTEXT_CACHE_TTL_SECONDS", 60.0),
+            patch.object(manager_client.config, "MANAGER_CONTEXT_CACHE_MAX_BYTES", 256),
+            patch.object(manager_client, "_request_manager_context", request_mock),
+        ):
+            await manager_client.fetch_manager_context(request)
+            await manager_client.fetch_manager_context(request)
+            self.assertEqual(request_mock.await_count, 2)
+            self.assertEqual(len(manager_client._manager_context_cache), 0)
+            self.assertEqual(manager_client._manager_context_cache_bytes, 0)
+
+    async def test_inflight_limit_preserves_coalescing_and_recovers_after_cancellation(self) -> None:
+        request = self.make_request()
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def callback(*_args, **_kwargs):
+            started.set()
+            await release.wait()
+            return make_context()
+
+        callback_mock = AsyncMock(side_effect=callback)
+        with (
+            patch.object(manager_client.config, "MANAGER_CONTEXT_CACHE_TTL_SECONDS", 60.0),
+            patch.object(manager_client.config, "MANAGER_CONTEXT_MAX_INFLIGHT", 1),
+            patch.object(manager_client, "_request_manager_context", callback_mock),
+        ):
+            first = asyncio.create_task(manager_client.fetch_manager_context(request, mod_ids=[1]))
+            await started.wait()
+            same = asyncio.create_task(manager_client.fetch_manager_context(request, mod_ids=[1]))
+            await asyncio.sleep(0)
+            with self.assertRaises(manager_client.ManagerCallbackError) as raised:
+                await manager_client.fetch_manager_context(request, mod_ids=[2])
+            self.assertEqual(raised.exception.status_code, 503)
+            first.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await first
+            release.set()
+            await same
+            await manager_client.fetch_manager_context(request, mod_ids=[2])
+            self.assertEqual(callback_mock.await_count, 2)
+            self.assertEqual(len(manager_client._manager_context_inflight), 0)
+
+    async def test_disabled_cache_still_bounds_and_releases_inflight_requests(self) -> None:
+        request = self.make_request()
+        started = asyncio.Event()
+
+        async def callback(*_args, **_kwargs):
+            started.set()
+            await asyncio.Event().wait()
+
+        with (
+            patch.object(manager_client.config, "MANAGER_CONTEXT_CACHE_TTL_SECONDS", 0),
+            patch.object(manager_client.config, "MANAGER_CONTEXT_MAX_INFLIGHT", 1),
+            patch.object(manager_client, "_request_manager_context", side_effect=callback),
+        ):
+            first = asyncio.create_task(manager_client.fetch_manager_context(request))
+            await started.wait()
+            with self.assertRaises(manager_client.ManagerCallbackError):
+                await manager_client.fetch_manager_context(request)
+            first.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await first
+            self.assertEqual(manager_client._manager_context_uncached_inflight, 0)
+
+    async def test_failed_callback_is_not_cached_and_releases_capacity(self) -> None:
+        request = self.make_request()
+        callback = AsyncMock(side_effect=[
+            manager_client.ManagerCallbackError("unavailable", status_code=503),
+            make_context(owner_id=9),
+        ])
+        with (
+            patch.object(manager_client.config, "MANAGER_CONTEXT_CACHE_TTL_SECONDS", 60.0),
+            patch.object(manager_client.config, "MANAGER_CONTEXT_MAX_INFLIGHT", 1),
+            patch.object(manager_client, "_request_manager_context", callback),
+        ):
+            with self.assertRaises(manager_client.ManagerCallbackError):
+                await manager_client.fetch_manager_context(request)
+            self.assertEqual(len(manager_client._manager_context_cache), 0)
+            result = await manager_client.fetch_manager_context(request)
+            self.assertEqual(result.owner_id, 9)
+            self.assertEqual(callback.await_count, 2)
+
 
 class AccessEndpointTests(unittest.TestCase):
     @classmethod

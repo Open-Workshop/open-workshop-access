@@ -1,6 +1,11 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import hmac
+import secrets
+import sys
+from collections import OrderedDict
 from dataclasses import dataclass
 from http.cookiejar import CookieJar, DefaultCookiePolicy
 from threading import Lock
@@ -13,23 +18,27 @@ from open_workshop_access import settings as config
 from open_workshop_access.contracts.state import AccessState
 
 
-_ManagerContextCacheKey = tuple[str, str, tuple[int, ...], tuple[int, ...]]
+_ManagerContextCacheKey = tuple[bytes, bytes, tuple[int, ...], tuple[int, ...]]
 _ManagerContextInflightKey = tuple[int, _ManagerContextCacheKey]
+_cache_key_secret = secrets.token_bytes(32)
 
 
 @dataclass(frozen=True)
 class _CachedManagerContext:
     value: AccessState
     expires_at: float
+    weight: int
 
 
-_manager_context_cache: dict[_ManagerContextCacheKey, _CachedManagerContext] = {}
+_manager_context_cache: OrderedDict[_ManagerContextCacheKey, _CachedManagerContext] = OrderedDict()
 _manager_context_inflight: dict[
     _ManagerContextInflightKey,
     asyncio.Task[AccessState],
 ] = {}
 _manager_context_cache_lock = Lock()
 _manager_context_next_prune_at = 0.0
+_manager_context_cache_bytes = 0
+_manager_context_uncached_inflight = 0
 
 
 class ManagerCallbackError(RuntimeError):
@@ -82,11 +91,40 @@ def _manager_context_cache_key(
     normalized_modpack_ids: list[int],
 ) -> _ManagerContextCacheKey:
     return (
-        request.cookies.get("accessToken", ""),
-        request.cookies.get("refreshToken", ""),
+        hmac.digest(_cache_key_secret, request.cookies.get("accessToken", "").encode("utf-8"), hashlib.sha256),
+        hmac.digest(_cache_key_secret, request.cookies.get("refreshToken", "").encode("utf-8"), hashlib.sha256),
         tuple(normalized_mod_ids),
         tuple(normalized_modpack_ids),
     )
+
+
+def _cache_weight(key: _ManagerContextCacheKey, value: AccessState, budget: int) -> int:
+    # Include nested Pydantic values and container overhead; shared references
+    # are counted once. Stop early when the entry cannot fit in the budget.
+    seen: set[int] = set()
+    pending: list[object] = [key, value]
+    size = 256  # OrderedDict entry and bookkeeping overhead.
+    while pending and size <= budget:
+        item = pending.pop()
+        if id(item) in seen:
+            continue
+        seen.add(id(item))
+        size += sys.getsizeof(item)
+        if isinstance(item, dict):
+            pending.extend(item.keys())
+            pending.extend(item.values())
+        elif isinstance(item, (list, tuple, set, frozenset)):
+            pending.extend(item)
+        elif hasattr(item, "__pydantic_fields_set__"):
+            pending.extend((item.__dict__, item.__pydantic_fields_set__))
+    return size
+
+
+def _discard_cached_context(key: _ManagerContextCacheKey) -> None:
+    global _manager_context_cache_bytes
+    removed = _manager_context_cache.pop(key, None)
+    if removed is not None:
+        _manager_context_cache_bytes -= removed.weight
 
 
 def _prune_expired_manager_contexts(now: float) -> None:
@@ -97,16 +135,17 @@ def _prune_expired_manager_contexts(now: float) -> None:
 
     for key, cached in list(_manager_context_cache.items()):
         if cached.expires_at <= now:
-            del _manager_context_cache[key]
+            _discard_cached_context(key)
     _manager_context_next_prune_at = now + 1.0
 
 
 def _clear_manager_context_cache() -> None:
-    global _manager_context_next_prune_at
+    global _manager_context_next_prune_at, _manager_context_cache_bytes
 
     with _manager_context_cache_lock:
         _manager_context_cache.clear()
         _manager_context_inflight.clear()
+        _manager_context_cache_bytes = 0
         _manager_context_next_prune_at = 0.0
 
 
@@ -117,19 +156,36 @@ def _remember_manager_context_result(
     inflight_key: _ManagerContextInflightKey,
     ttl: float,
 ) -> None:
+    global _manager_context_cache_bytes
+    if task.cancelled() or task.exception() is not None:
+        value = None
+        weight = 0
+    else:
+        value = task.result()
+        budget = max(0, int(config.MANAGER_CONTEXT_CACHE_MAX_BYTES))
+        weight = _cache_weight(cache_key, value, budget)
     with _manager_context_cache_lock:
-        if _manager_context_inflight.get(inflight_key) is task:
-            del _manager_context_inflight[inflight_key]
-
-        if task.cancelled() or task.exception() is not None:
+        if _manager_context_inflight.get(inflight_key) is not task:
+            return
+        del _manager_context_inflight[inflight_key]
+        max_entries = max(0, int(config.MANAGER_CONTEXT_CACHE_MAX_ENTRIES))
+        budget = max(0, int(config.MANAGER_CONTEXT_CACHE_MAX_BYTES))
+        if value is None or max_entries == 0 or weight > budget:
             return
 
         now = monotonic()
         _prune_expired_manager_contexts(now)
+        _discard_cached_context(cache_key)
+        while _manager_context_cache and (
+            len(_manager_context_cache) >= max_entries or _manager_context_cache_bytes + weight > budget
+        ):
+            _discard_cached_context(next(iter(_manager_context_cache)))
         _manager_context_cache[cache_key] = _CachedManagerContext(
-            value=task.result(),
+            value=value,
             expires_at=now + ttl,
+            weight=weight,
         )
+        _manager_context_cache_bytes += weight
 
 
 async def _request_manager_context(
@@ -191,15 +247,24 @@ async def fetch_manager_context(
     mod_ids: list[int] | int | None = None,
     modpack_ids: list[int] | int | None = None,
 ) -> AccessState:
+    global _manager_context_uncached_inflight
     normalized_mod_ids = _normalize_mod_ids(mod_ids)
     normalized_modpack_ids = _normalize_mod_ids(modpack_ids)
     ttl = float(config.MANAGER_CONTEXT_CACHE_TTL_SECONDS)
     if ttl <= 0:
-        return await _request_manager_context(
-            request,
-            normalized_mod_ids=normalized_mod_ids,
-            normalized_modpack_ids=normalized_modpack_ids,
-        )
+        with _manager_context_cache_lock:
+            if len(_manager_context_inflight) + _manager_context_uncached_inflight >= max(1, config.MANAGER_CONTEXT_MAX_INFLIGHT):
+                raise ManagerCallbackError("Manager callback capacity reached", status_code=503)
+            _manager_context_uncached_inflight += 1
+        try:
+            return await _request_manager_context(
+                request,
+                normalized_mod_ids=normalized_mod_ids,
+                normalized_modpack_ids=normalized_modpack_ids,
+            )
+        finally:
+            with _manager_context_cache_lock:
+                _manager_context_uncached_inflight -= 1
 
     cache_key = _manager_context_cache_key(
         request,
@@ -214,12 +279,15 @@ async def fetch_manager_context(
         _prune_expired_manager_contexts(now)
         cached = _manager_context_cache.get(cache_key)
         if cached is not None and cached.expires_at > now:
+            _manager_context_cache.move_to_end(cache_key)
             return cached.value
         if cached is not None:
-            del _manager_context_cache[cache_key]
+            _discard_cached_context(cache_key)
 
         task = _manager_context_inflight.get(inflight_key)
         if task is None:
+            if len(_manager_context_inflight) + _manager_context_uncached_inflight >= max(1, config.MANAGER_CONTEXT_MAX_INFLIGHT):
+                raise ManagerCallbackError("Manager callback capacity reached", status_code=503)
             task = asyncio.create_task(
                 _request_manager_context(
                     request,

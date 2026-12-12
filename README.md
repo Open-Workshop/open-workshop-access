@@ -164,7 +164,8 @@ POST {MANAGER_URL}/internal/access/context
 Это важно: access не тащит в body лишние поля “на всякий случай”.
 
 Callback-ответы manager кэшируются per-process по точному ключу:
-`accessToken`, `refreshToken`, `mods_ids`, `modpacks_ids`. TTL задаётся через
+`accessToken`, `mods_ids`, `modpacks_ids`. Refresh-токен не передаётся в Access
+и не используется для проверки прав. TTL задаётся через
 `MANAGER_CONTEXT_CACHE_TTL_SECONDS` и по умолчанию равен `1.0` секунды.
 Пока первый запрос с таким ключом выполняется, остальные запросы с тем же
 ключом ждут его результат вместо нового обращения в manager.

@@ -83,7 +83,7 @@ class ManagerHttpClientTests(unittest.IsolatedAsyncioTestCase):
         anonymous = await self.callback({})
         self.assertEqual([first.owner_id, second.owner_id, anonymous.owner_id], [7, 7, 7])
         self.assertEqual(self.connections, 1)
-        self.assertEqual(self.requests[0][0]["Cookie"], "accessToken=first; refreshToken=refresh")
+        self.assertEqual(self.requests[0][0]["Cookie"], "accessToken=first")
         self.assertEqual(self.requests[0][0]["Authorization"], "Bearer test-token")
         self.assertEqual(self.requests[1][0]["Cookie"], "accessToken=second")
         self.assertNotIn("Cookie", self.requests[2][0])

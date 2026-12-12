@@ -225,6 +225,20 @@ class ManagerContextCacheTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse((await manager_client.fetch_manager_context(request)).authenticated)
             self.assertEqual(callback.await_count, 2)
 
+    async def test_refresh_cookie_is_not_used_for_context_cache(self) -> None:
+        request = self.make_request()
+        callback = AsyncMock(return_value=make_context(owner_id=7))
+        with (
+            patch.object(manager_client.config, "MANAGER_CONTEXT_CACHE_TTL_SECONDS", 60.0),
+            patch.object(manager_client, "_request_manager_context", callback),
+        ):
+            first = await manager_client.fetch_manager_context(request)
+            request.cookies["refreshToken"] = "different-refresh"
+            second = await manager_client.fetch_manager_context(request)
+        self.assertIs(first, second)
+        self.assertEqual(callback.await_count, 1)
+        self.assertEqual(manager_client._session_cookies(request), {"accessToken": "access-token"})
+
     async def test_cache_key_includes_requested_mod_ids(self) -> None:
         request = self.make_request()
         request_mock = AsyncMock(
@@ -264,7 +278,7 @@ class ManagerContextCacheTests(unittest.IsolatedAsyncioTestCase):
             self.assertLessEqual(manager_client._manager_context_cache_bytes, 100_000)
             for key in manager_client._manager_context_cache:
                 self.assertIsInstance(key[0], bytes)
-                self.assertIsInstance(key[1], bytes)
+                self.assertIsInstance(key[1], tuple)
                 self.assertNotIn("access-token", repr(key))
                 self.assertNotIn("refresh-token", repr(key))
 

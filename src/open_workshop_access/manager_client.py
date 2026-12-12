@@ -18,7 +18,7 @@ from open_workshop_access import settings as config
 from open_workshop_access.contracts.state import AccessState
 
 
-_ManagerContextCacheKey = tuple[bytes, bytes, tuple[int, ...], tuple[int, ...]]
+_ManagerContextCacheKey = tuple[bytes, tuple[int, ...], tuple[int, ...]]
 _ManagerContextInflightKey = tuple[int, _ManagerContextCacheKey]
 _cache_key_secret = secrets.token_bytes(32)
 
@@ -69,10 +69,6 @@ def _session_cookies(request: Request) -> dict[str, str]:
     if access_token:
         cookies["accessToken"] = access_token
 
-    refresh_token = request.cookies.get("refreshToken", "")
-    if refresh_token:
-        cookies["refreshToken"] = refresh_token
-
     return cookies
 
 
@@ -92,7 +88,6 @@ def _manager_context_cache_key(
 ) -> _ManagerContextCacheKey:
     return (
         hmac.digest(_cache_key_secret, request.cookies.get("accessToken", "").encode("utf-8"), hashlib.sha256),
-        hmac.digest(_cache_key_secret, request.cookies.get("refreshToken", "").encode("utf-8"), hashlib.sha256),
         tuple(normalized_mod_ids),
         tuple(normalized_modpack_ids),
     )

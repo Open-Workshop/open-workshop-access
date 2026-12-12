@@ -164,9 +164,10 @@ def _modpack_response(
     context: AccessState,
     modpack_id: int,
     payload: ModpackRequest | None = None,
+    entries: dict[int, AccessModpackEntry] | None = None,
 ) -> ModpackResponse:
     public_context = context.to_public_context()
-    modpack_entry = _modpack_entry_by_id(context, modpack_id)
+    modpack_entry = entries.get(modpack_id) if entries is not None else _modpack_entry_by_id(context, modpack_id)
     muted = _is_muted(context)
     is_admin = bool(context.admin)
 
@@ -341,14 +342,17 @@ async def modpacks(
     request: Request,
     payload: ModpacksRequest,
 ) -> dict[int, ModpackResponse]:
+    ids = list(dict.fromkeys(payload.modpacks_ids))
     context = await manager_client.fetch_manager_context(
         request,
-        modpack_ids=payload.modpacks_ids,
+        modpack_ids=ids,
     )
-    ids = list(dict.fromkeys(int(modpack_id) for modpack_id in payload.modpacks_ids))
+    entries: dict[int, AccessModpackEntry] = {}
+    for entry in context.modpacks or []:
+        entries.setdefault(entry.modpack_id, entry)
     modpack_payload = (
         ModpackRequest(author_id=payload.author_id, mode=payload.mode)
         if payload.author_id is not None or payload.mode is not None
         else None
     )
-    return {modpack_id: _modpack_response(context, modpack_id, modpack_payload) for modpack_id in ids}
+    return {modpack_id: _modpack_response(context, modpack_id, modpack_payload, entries) for modpack_id in ids}

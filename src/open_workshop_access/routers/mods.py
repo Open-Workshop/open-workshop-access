@@ -164,9 +164,10 @@ def _mod_response(
     context: AccessState,
     mod_id: int,
     payload: ModRequest | None = None,
+    entries: dict[int, AccessModEntry] | None = None,
 ) -> ModResponse:
     public_context = context.to_public_context()
-    mod_entry = _mod_entry_by_id(context, mod_id)
+    mod_entry = entries.get(mod_id) if entries is not None else _mod_entry_by_id(context, mod_id)
     muted = _is_muted(context)
     is_admin = bool(context.admin)
 
@@ -350,14 +351,17 @@ async def mods(
     request: Request,
     payload: ModsRequest,
 ) -> dict[int, ModResponse]:
+    ids = list(dict.fromkeys(payload.mods_ids))
     context = await manager_client.fetch_manager_context(
         request,
-        mod_ids=payload.mods_ids,
+        mod_ids=ids,
     )
-    ids = list(dict.fromkeys(int(mod_id) for mod_id in payload.mods_ids))
+    entries: dict[int, AccessModEntry] = {}
+    for entry in context.mods or []:
+        entries.setdefault(entry.mod_id, entry)
     mod_payload = (
         ModRequest(author_id=payload.author_id, mode=payload.mode)
         if payload.author_id is not None or payload.mode is not None
         else None
     )
-    return {mod_id: _mod_response(context, mod_id, mod_payload) for mod_id in ids}
+    return {mod_id: _mod_response(context, mod_id, mod_payload, entries) for mod_id in ids}

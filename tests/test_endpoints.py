@@ -494,6 +494,45 @@ class AccessEndpointTests(unittest.TestCase):
             self.assertNotIn("download", modpack_body)
         self.assertEqual(fetch_mock.await_args.kwargs, {"modpack_ids": [1, 2, 3]})
 
+    def test_batch_deduplicates_before_callback_and_matches_single_rights(self) -> None:
+        context = make_context(
+            authenticated=True,
+            change_self_mods=True,
+            change_self_modpacks=True,
+            mods=[make_mod(1, public=2, owner=True), make_mod(2, public=0), make_mod(2, public=2)],
+            modpacks=[make_modpack(1, public=2, owner=True), make_modpack(2, public=0), make_modpack(2, public=2)],
+        )
+        for batch_path, field, single_path, callback_field in (
+            ("/mods", "mods_ids", "/mod/", "mod_ids"),
+            ("/modpacks", "modpacks_ids", "/modpack/", "modpack_ids"),
+        ):
+            with self.subTest(path=batch_path):
+                fetch = AsyncMock(return_value=context)
+                with patch.object(manager_client, "fetch_manager_context", fetch):
+                    batch = self.request(
+                        "POST", batch_path,
+                        json={field: [2, 1, 2, 99], "author_id": 7, "mode": False},
+                    )
+                    self.assertEqual(fetch.await_args.kwargs[callback_field], [2, 1, 99])
+                    self.assertEqual(batch.status_code, 200)
+                    self.assertEqual(list(batch.json()), ["2", "1", "99"])
+                    for item_id in (2, 1, 99):
+                        single = self.request(
+                            "POST", f"{single_path}{item_id}", json={"author_id": 7, "mode": False}
+                        )
+                        self.assertEqual(batch.json()[str(item_id)], single.json())
+                    self.assertTrue(batch.json()["2"]["info"]["value"])
+                    self.assertFalse(batch.json()["99"]["info"]["value"])
+
+    def test_oversized_batches_are_rejected_before_manager_callback(self) -> None:
+        for path, field in (("/mods", "mods_ids"), ("/modpacks", "modpacks_ids")):
+            with self.subTest(path=path):
+                fetch = AsyncMock(return_value=make_context())
+                with patch.object(manager_client, "fetch_manager_context", fetch):
+                    response = self.request("POST", path, json={field: list(range(1025))})
+                self.assertEqual(response.status_code, 422)
+                fetch.assert_not_awaited()
+
     def test_manager_callback_timeout_is_returned_as_gateway_timeout(self) -> None:
         fetch_mock = AsyncMock(
             side_effect=manager_client.ManagerCallbackError(

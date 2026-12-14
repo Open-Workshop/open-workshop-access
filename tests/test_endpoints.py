@@ -63,6 +63,25 @@ def make_context(**overrides) -> AccessState:
         "modpacks": None,
     }
     payload.update(overrides)
+    legacy = {
+        "write_comments": "comment:write", "set_reactions": "reaction:set",
+        "create_reactions": "reaction:create", "mute_users": "user:mute:any",
+        "publish_games": "game:create", "change_self_games": "game:edit:author",
+        "change_games": "game:edit:any", "change_authorship_games": "game:authors:any", "delete_games": "game:delete:any",
+        "publish_mods": "mod:create", "change_authorship_mods": "mod:authors:any",
+        "change_self_mods": "mod:edit:author", "change_mods": "mod:edit:any",
+        "delete_self_mods": "mod:delete:owner", "delete_mods": "mod:delete:any",
+        "publish_modpacks": "modpack:create", "change_authorship_modpacks": "modpack:authors:any",
+        "change_self_modpacks": "modpack:edit:author", "change_modpacks": "modpack:edit:any",
+        "delete_self_modpacks": "modpack:delete:owner", "delete_modpacks": "modpack:delete:any",
+        "create_forums": "forum:create", "change_authorship_forums": "forum:authors:any",
+        "change_self_forums": "forum:edit:author", "change_forums": "forum:edit:any",
+        "delete_self_forums": "forum:delete:owner", "delete_forums": "forum:delete:any",
+        "change_username": "profile:nickname:own", "change_about": "profile:about:own",
+        "change_avatar": "profile:avatar:own", "vote_for_reputation": "reputation:vote",
+    }
+    rules = [f"{code}={int(bool(payload.pop(key, False)))}" for key, code in legacy.items()]
+    payload.setdefault("permissions", ",".join(rules))
     return AccessState(**payload)
 
 
@@ -878,6 +897,42 @@ class AccessEndpointTests(unittest.TestCase):
                 with patch.object(manager_client, "fetch_manager_context", AsyncMock(return_value=context)):
                     result = self.request("PUT", "/game", json={}).json()
                 self.assertEqual(result["add"]["value"], expected)
+
+    def test_game_mod_moderation_is_explicit_and_revocable(self) -> None:
+        cases = [
+            ("mod:admin:game=1", "", (True, True, True, True)),
+            ("", "", (False, False, False, False)),
+            ("", "mod:admin:game=1", (False, False, False, False)),
+            ("mod:admin:game=1,mod:delete:game=0", "", (True, True, True, False)),
+            ("mod:admin:game=1,mod:edit:game=0", "mod:edit:any=1", (True, False, True, True)),
+            ("mod:admin:game=0", "mod:edit:any=1", (False, False, False, False)),
+        ]
+        for game_rules, account_rules, expected in cases:
+            context = make_context(permissions=account_rules, mods=[AccessModEntry(
+                mod_id=10, public=2, game_permissions=game_rules
+            )])
+            with self.subTest(game_rules=game_rules, account_rules=account_rules):
+                with patch.object(manager_client, "fetch_manager_context", AsyncMock(return_value=context)):
+                    result = self.request("POST", "/mod/10", json={"author_id": 9, "mode": True}).json()
+                self.assertEqual((result["info"]["value"], result["edit"]["title"]["value"],
+                                  result["edit"]["authors"]["value"], result["delete"]["value"]), expected)
+
+    def test_scoped_game_rule_overrides_general_rule(self) -> None:
+        cases = [
+            ("game:edit:any=1,game:edit:author=0", True, False),
+            ("game:edit:any=0,game:edit:author=1", True, True),
+            ("game:edit:any=1", True, True),
+            ("game:edit:any=1", False, True),
+            ("game:edit:any=1,game:edit:author=broken", True, False),
+            ("game:edit:any=1,game:edit:any=0", False, False),
+            ("", True, False),
+        ]
+        for rules, member, expected in cases:
+            context = make_context(permissions=rules, games=[AccessGameEntry(game_id=5, member=member)])
+            with self.subTest(rules=rules, member=member):
+                with patch.object(manager_client, "fetch_manager_context", AsyncMock(return_value=context)):
+                    result = self.request("POST", "/game/5", json={}).json()
+                self.assertEqual(result["edit"]["tags"]["value"], expected)
 
     def test_profile_self_returns_cooldown_reason(self) -> None:
         now = datetime.datetime.now()

@@ -197,9 +197,9 @@ def _modpack_response(
 
             if not muted:
                 if modpack_entry.owner or modpack_entry.member:
-                    can_edit = bool(context.change_self_modpacks)
+                    can_edit = context.can("modpack", "edit", "author")
                 else:
-                    can_edit = bool(context.change_modpacks)
+                    can_edit = context.can("modpack", "edit", "any")
 
                 if payload is not None:
                     if modpack_entry.owner:
@@ -215,14 +215,11 @@ def _modpack_response(
                             and payload.mode is False
                         )
                     else:
-                        can_manage_authors = bool(context.change_authorship_modpacks)
+                        can_manage_authors = context.can("modpack", "authors", "any")
                 else:
-                    can_manage_authors = bool(context.change_authorship_modpacks)
+                    can_manage_authors = context.can("modpack", "authors", "any")
 
-                if modpack_entry.owner and context.delete_self_modpacks:
-                    can_delete = True
-                else:
-                    can_delete = bool(context.delete_modpacks)
+                can_delete = context.can("modpack", "delete", "owner" if modpack_entry.owner else "any")
 
     edit_right = BaseRight(
         value=can_edit,
@@ -291,7 +288,7 @@ async def modpack_add(request: Request) -> ModpackAddResponse:
         elif muted:
             add_reason = "Публикация модпаков временно запрещена из-за мьюта."
             add_reason_code = "muted"
-        elif context.publish_modpacks:
+        elif context.can("modpack", "create"):
             can_add = True
             add_reason = "Вы можете публиковать модпаки."
             add_reason_code = "allowed"

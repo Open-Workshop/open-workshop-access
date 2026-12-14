@@ -56,19 +56,19 @@ async def profile(
             reason="Администратор может менять никнейм пользователя.",
             reason_code="admin",
         )
-    elif is_self and context.change_username and not muted and not username_on_cooldown:
+    elif is_self and context.can("profile", "nickname", "own") and not muted and not username_on_cooldown:
         nickname_right = BaseRight(
             value=True,
             reason="Вы можете менять свой никнейм.",
             reason_code="self",
         )
-    elif muted and is_self and context.change_username:
+    elif muted and is_self and context.can("profile", "nickname", "own"):
         nickname_right = BaseRight(
             value=False,
             reason="Смена никнейма временно недоступна из-за мьюта.",
             reason_code="muted",
         )
-    elif username_on_cooldown and is_self and context.change_username:
+    elif username_on_cooldown and is_self and context.can("profile", "nickname", "own"):
         nickname_right = BaseRight(
             value=False,
             reason="Смена никнейма пока недоступна: после последнего изменения действует задержка.",
@@ -87,13 +87,13 @@ async def profile(
             reason="Администратор может менять описание пользователя.",
             reason_code="admin",
         )
-    elif is_self and context.change_about and not muted:
+    elif is_self and context.can("profile", "about", "own") and not muted:
         description_right = BaseRight(
             value=True,
             reason="Вы можете менять своё описание.",
             reason_code="self",
         )
-    elif muted and is_self and context.change_about:
+    elif muted and is_self and context.can("profile", "about", "own"):
         description_right = BaseRight(
             value=False,
             reason="Изменение описания временно недоступно из-за мьюта.",
@@ -112,13 +112,13 @@ async def profile(
             reason="Администратор может менять аватар пользователя.",
             reason_code="admin",
         )
-    elif is_self and context.change_avatar and not muted:
+    elif is_self and context.can("profile", "avatar", "own") and not muted:
         avatar_right = BaseRight(
             value=True,
             reason="Вы можете менять свой аватар.",
             reason_code="self",
         )
-    elif muted and is_self and context.change_avatar:
+    elif muted and is_self and context.can("profile", "avatar", "own"):
         avatar_right = BaseRight(
             value=False,
             reason="Изменение аватара временно недоступно из-за мьюта.",
@@ -162,7 +162,7 @@ async def profile(
             reason_code="forbidden",
         )
 
-    can_vote_for_reputation = bool(context.vote_for_reputation and not muted)
+    can_vote_for_reputation = bool(context.can("reputation", "vote") and not muted)
     vote_right = BaseRight(
         value=can_vote_for_reputation,
         reason=(
@@ -174,7 +174,7 @@ async def profile(
         ),
         reason_code="allowed" if can_vote_for_reputation else "muted" if muted else "forbidden",
     )
-    can_write_comments = bool(context.write_comments and not muted)
+    can_write_comments = bool(context.can("comment", "write") and not muted)
     comments_right = BaseRight(
         value=can_write_comments,
         reason=(
@@ -186,7 +186,7 @@ async def profile(
         ),
         reason_code="allowed" if can_write_comments else "muted" if muted else "forbidden",
     )
-    can_set_reactions = bool(context.set_reactions and not muted)
+    can_set_reactions = bool(context.can("reaction", "set") and not muted)
     reactions_right = BaseRight(
         value=can_set_reactions,
         reason=(

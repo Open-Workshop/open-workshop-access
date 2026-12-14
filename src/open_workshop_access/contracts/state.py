@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 from datetime import datetime
+from functools import cached_property
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict
+from open_workshop_access.permissions import allowed, parse_rules
 
 
 ACCESS_MOD_ENTRY_EXAMPLE = {
@@ -36,32 +38,7 @@ ACCESS_CONTEXT_EXAMPLE = {
 ACCESS_STATE_EXAMPLE = {
     **ACCESS_CONTEXT_EXAMPLE,
     "admin": False,
-    "write_comments": True,
-    "set_reactions": True,
-    "create_reactions": False,
-    "mute_users": False,
-    "publish_mods": True,
-    "change_authorship_mods": False,
-    "change_self_mods": True,
-    "change_mods": False,
-    "delete_self_mods": True,
-    "delete_mods": False,
-    "publish_modpacks": True,
-    "change_authorship_modpacks": False,
-    "change_self_modpacks": True,
-    "change_modpacks": False,
-    "delete_self_modpacks": True,
-    "delete_modpacks": False,
-    "create_forums": True,
-    "change_authorship_forums": False,
-    "change_self_forums": True,
-    "change_forums": False,
-    "delete_self_forums": True,
-    "delete_forums": False,
-    "change_username": True,
-    "change_about": True,
-    "change_avatar": True,
-    "vote_for_reputation": True,
+    "permissions": "mod:create=1,mod:edit:author=1,game:create=0",
     "mods": [ACCESS_MOD_ENTRY_EXAMPLE],
     "modpacks": [ACCESS_MODPACK_ENTRY_EXAMPLE],
 }
@@ -104,6 +81,7 @@ class AccessModEntry(AccessModel):
     condition: int = 0
     owner: bool = False
     member: bool = False
+    game_permissions: str = ""
 
 
 class AccessModpackEntry(AccessModel):
@@ -147,45 +125,21 @@ class AccessState(AccessContext):
     )
 
     admin: bool = False
-    write_comments: bool = False
-    set_reactions: bool = False
-    create_reactions: bool = False
-    mute_users: bool = False
-
-    publish_games: bool = False
-    change_self_games: bool = False
-    change_games: bool = False
-    change_authorship_games: bool = False
-    delete_games: bool = False
-    publish_mods: bool = False
-    change_authorship_mods: bool = False
-    change_self_mods: bool = False
-    change_mods: bool = False
-    delete_self_mods: bool = False
-    delete_mods: bool = False
-
-    publish_modpacks: bool = False
-    change_authorship_modpacks: bool = False
-    change_self_modpacks: bool = False
-    change_modpacks: bool = False
-    delete_self_modpacks: bool = False
-    delete_modpacks: bool = False
-
-    create_forums: bool = False
-    change_authorship_forums: bool = False
-    change_self_forums: bool = False
-    change_forums: bool = False
-    delete_self_forums: bool = False
-    delete_forums: bool = False
-
-    change_username: bool = False
-    change_about: bool = False
-    change_avatar: bool = False
-    vote_for_reputation: bool = False
+    permissions: str = ""
 
     games: list[AccessGameEntry] | None = None
     mods: list[AccessModEntry] | None = None
     modpacks: list[AccessModpackEntry] | None = None
+
+    @cached_property
+    def permission_rules(self) -> dict[str, bool]:
+        try:
+            return parse_rules(self.permissions)
+        except ValueError:
+            return {}
+
+    def can(self, resource: str, action: str, scope: str | None = None) -> bool:
+        return allowed(self.permission_rules, resource, action, scope)
 
     def to_public_context(self) -> AccessContext:
         public_payload = {

@@ -13,6 +13,7 @@ from open_workshop_access.contracts.responses import (
     ModResponse,
 )
 from open_workshop_access.contracts.state import AccessModEntry, AccessState
+from open_workshop_access.permissions import parse_rules
 
 
 router = APIRouter()
@@ -31,6 +32,31 @@ def _mod_entry_by_id(context: AccessState, mod_id: int) -> AccessModEntry | None
     return None
 
 
+def _game_rules(mod_entry: AccessModEntry | None) -> dict[str, bool]:
+    if mod_entry is None:
+        return {}
+    try:
+        return parse_rules(mod_entry.game_permissions)
+    except ValueError:
+        return {}
+
+
+def _mod_action_allowed(context: AccessState, mod_entry: AccessModEntry, action: str,
+                        personal_scope: str | None = None) -> bool:
+    # A relationship to the specific mod is more specific than its game,
+    # and a game assignment is more specific than a global rule.
+    personal = f"mod:{action}:{personal_scope}" if personal_scope else ""
+    if personal and personal in context.permission_rules:
+        return context.permission_rules[personal]
+    game = _game_rules(mod_entry)
+    game_action = f"mod:{action}:game"
+    if game_action in game:
+        return game[game_action]
+    if "mod:admin:game" in game:
+        return game["mod:admin:game"]
+    return context.can("mod", action, "any")
+
+
 def _mod_visibility_reason(context: AccessState, mod_entry: AccessModEntry | None, can_read: bool) -> str:
     if can_read:
         if context.admin:
@@ -40,6 +66,8 @@ def _mod_visibility_reason(context: AccessState, mod_entry: AccessModEntry | Non
                 return "Вы можете просматривать свой мод."
             if mod_entry.member:
                 return "Вы можете просматривать мод, где вы указаны соавтором."
+            if mod_entry.game_permissions:
+                return "Вы можете просматривать мод как модератор игры."
             if mod_entry.public <= 1:
                 return "Мод открыт для просмотра."
         return "Мод открыт для просмотра."
@@ -91,6 +119,8 @@ def _mod_edit_reason(
             return "Вы можете редактировать свой мод." if can_edit else "У вас нет права редактировать свой мод."
         if mod_entry.member:
             return "Вы можете редактировать мод как соавтор." if can_edit else "У вас нет права редактировать этот мод как соавтор."
+        if mod_entry.game_permissions and can_edit:
+            return "Вы можете редактировать мод как модератор игры."
     return "У вашей учетной записи нет права редактировать чужие моды."
 
 
@@ -185,8 +215,16 @@ def _mod_response(
             can_manage_authors = True
             can_delete = True
         else:
+            game = _game_rules(mod_entry)
+            can_moderate_game = bool(context.authenticated and (
+                game.get("mod:admin:game", False)
+                or any(game.get(f"mod:{action}:game", False) for action in ("edit", "authors", "delete"))
+            ))
             if mod_entry.owner or mod_entry.member or mod_entry.public <= 1:
                 can_read = True
+            if can_moderate_game:
+                can_read = True
+                can_catalog = True
 
             if mod_entry.condition == 0 and (
                 mod_entry.owner
@@ -196,10 +234,9 @@ def _mod_response(
                 can_catalog = True
 
             if not muted:
-                if mod_entry.owner or mod_entry.member:
-                    can_edit = bool(context.change_self_mods)
-                else:
-                    can_edit = bool(context.change_mods)
+                can_edit = _mod_action_allowed(
+                    context, mod_entry, "edit", "author" if mod_entry.owner or mod_entry.member else None
+                )
 
                 if payload is not None:
                     if mod_entry.owner:
@@ -208,21 +245,18 @@ def _mod_response(
                             and payload.author_id == context.owner_id
                             and payload.mode is False
                         )
-                    elif mod_entry.member:
+                    elif mod_entry.member and not can_moderate_game:
                         can_manage_authors = (
                             payload.author_id is not None
                             and payload.author_id == context.owner_id
                             and payload.mode is False
                         )
                     else:
-                        can_manage_authors = bool(context.change_authorship_mods)
+                        can_manage_authors = _mod_action_allowed(context, mod_entry, "authors")
                 else:
-                    can_manage_authors = bool(context.change_authorship_mods)
+                    can_manage_authors = _mod_action_allowed(context, mod_entry, "authors")
 
-                if mod_entry.owner and context.delete_self_mods:
-                    can_delete = True
-                else:
-                    can_delete = bool(context.delete_mods)
+                can_delete = _mod_action_allowed(context, mod_entry, "delete", "owner" if mod_entry.owner else None)
 
     edit_right = BaseRight(
         value=can_edit,
@@ -300,7 +334,7 @@ async def mod_add(
         elif muted:
             add_reason = "Публикация модов временно запрещена из-за мьюта."
             add_reason_code = "muted"
-        elif context.publish_mods:
+        elif context.can("mod", "create"):
             can_add = True
             add_reason = "Вы можете публиковать моды."
             add_reason_code = "allowed"

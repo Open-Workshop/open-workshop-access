@@ -74,7 +74,7 @@ async def game_add(request: Request) -> GameAddResponse:
     context = await manager_client.fetch_manager_context(request)
     public_context = context.to_public_context()
     muted = bool(context.mute_until and context.mute_until > datetime.datetime.now())
-    can_manage = bool(context.authenticated and (context.admin or (context.publish_games and not muted)))
+    can_manage = bool(context.authenticated and (context.admin or (context.can("game", "create") and not muted)))
     return GameAddResponse(
         **public_context.model_dump(exclude_none=True),
         add=BaseRight(
@@ -108,9 +108,9 @@ async def game(
     allowed = bool(context.authenticated and active and not muted)
     owner = bool(allowed and entry.owner)
     member = bool(allowed and entry.member)
-    can_manage = bool(admin or owner or (member and context.change_self_games) or (allowed and context.change_games))
-    can_authors = bool(admin or owner or (allowed and context.change_authorship_games))
-    can_delete = bool(admin or owner or (allowed and context.delete_games))
+    can_manage = bool(admin or owner or (allowed and context.can("game", "edit", "author" if member else "any")))
+    can_authors = bool(admin or owner or (allowed and context.can("game", "authors", "any")))
+    can_delete = bool(admin or owner or (allowed and context.can("game", "delete", "any")))
     game_right = BaseRight(
         value=can_manage,
         reason=_admin_only_reason(

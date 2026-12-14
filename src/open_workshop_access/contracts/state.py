@@ -5,7 +5,7 @@ from functools import cached_property
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict
-from open_workshop_access.permissions import allowed, parse_rules
+from open_workshop_access.permissions import PermissionPolicy, parse_rules
 
 
 ACCESS_MOD_ENTRY_EXAMPLE = {
@@ -132,14 +132,15 @@ class AccessState(AccessContext):
     modpacks: list[AccessModpackEntry] | None = None
 
     @cached_property
-    def permission_rules(self) -> dict[str, bool]:
+    def permission_policy(self) -> PermissionPolicy:
         try:
-            return parse_rules(self.permissions)
+            rules = parse_rules(self.permissions)
         except ValueError:
-            return {}
+            rules = {}
+        return PermissionPolicy(rules)
 
     def can(self, resource: str, action: str, scope: str | None = None) -> bool:
-        return allowed(self.permission_rules, resource, action, scope)
+        return self.permission_policy.can(resource, action, scope)
 
     def to_public_context(self) -> AccessContext:
         public_payload = {

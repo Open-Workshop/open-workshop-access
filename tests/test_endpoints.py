@@ -906,6 +906,7 @@ class AccessEndpointTests(unittest.TestCase):
             ("mod:admin:game=1,mod:delete:game=0", "", (True, True, True, False)),
             ("mod:admin:game=1,mod:edit:game=0", "mod:edit:any=1", (True, False, True, True)),
             ("mod:admin:game=0", "mod:edit:any=1", (False, False, False, False)),
+            ("mod:admin:game=1,mod:edit:game=0,mod:authors:game=0,mod:delete:game=0", "", (False, False, False, False)),
         ]
         for game_rules, account_rules, expected in cases:
             context = make_context(permissions=account_rules, mods=[AccessModEntry(
@@ -916,6 +917,30 @@ class AccessEndpointTests(unittest.TestCase):
                     result = self.request("POST", "/mod/10", json={"author_id": 9, "mode": True}).json()
                 self.assertEqual((result["info"]["value"], result["edit"]["title"]["value"],
                                   result["edit"]["authors"]["value"], result["delete"]["value"]), expected)
+
+    def test_scoped_mod_decisions_are_the_same_for_single_and_batch(self) -> None:
+        context = make_context(permissions="mod:edit:any=0", mods=[
+            AccessModEntry(mod_id=10, public=2, game_permissions="mod:admin:game=1"),
+            AccessModEntry(mod_id=11, public=2),
+        ])
+        with patch.object(manager_client, "fetch_manager_context", AsyncMock(return_value=context)):
+            batch = self.request("POST", "/mods", json={"mods_ids": [10, 11]}).json()
+            first = self.request("POST", "/mod/10", json={}).json()
+            second = self.request("POST", "/mod/11", json={}).json()
+        self.assertEqual(batch["10"], first)
+        self.assertEqual(batch["11"], second)
+        self.assertTrue(first["edit"]["title"]["value"])
+        self.assertFalse(second["edit"]["title"]["value"])
+
+    def test_reasons_do_not_claim_moderation_when_game_grant_is_denied(self) -> None:
+        context = make_context(permissions="mod:edit:any=1", mods=[
+            AccessModEntry(mod_id=10, public=0, game_permissions="mod:authors:game=0")
+        ])
+        with patch.object(manager_client, "fetch_manager_context", AsyncMock(return_value=context)):
+            result = self.request("POST", "/mod/10", json={}).json()
+        self.assertEqual(result["info"]["reason"], "Мод открыт для просмотра.")
+        self.assertTrue(result["edit"]["title"]["value"])
+        self.assertEqual(result["edit"]["title"]["reason"], "Эта учетная запись может редактировать мод.")
 
     def test_scoped_game_rule_overrides_general_rule(self) -> None:
         cases = [

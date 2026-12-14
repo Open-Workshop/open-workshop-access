@@ -18,7 +18,7 @@ from open_workshop_access import settings as config
 from open_workshop_access.contracts.state import AccessState
 
 
-_ManagerContextCacheKey = tuple[bytes, bytes, tuple[int, ...], tuple[int, ...]]
+_ManagerContextCacheKey = tuple[bytes, bytes, tuple[int, ...], tuple[int, ...], tuple[int, ...]]
 _ManagerContextInflightKey = tuple[int, _ManagerContextCacheKey]
 _cache_key_secret = secrets.token_bytes(32)
 
@@ -89,12 +89,14 @@ def _manager_context_cache_key(
     *,
     normalized_mod_ids: list[int],
     normalized_modpack_ids: list[int],
+    normalized_game_ids: list[int] | tuple[int, ...] = (),
 ) -> _ManagerContextCacheKey:
     return (
         hmac.digest(_cache_key_secret, request.cookies.get("accessToken", "").encode("utf-8"), hashlib.sha256),
         hmac.digest(_cache_key_secret, request.cookies.get("refreshToken", "").encode("utf-8"), hashlib.sha256),
         tuple(normalized_mod_ids),
         tuple(normalized_modpack_ids),
+        tuple(normalized_game_ids),
     )
 
 
@@ -193,14 +195,17 @@ async def _request_manager_context(
     *,
     normalized_mod_ids: list[int],
     normalized_modpack_ids: list[int],
+    normalized_game_ids: list[int] | tuple[int, ...] = (),
 ) -> AccessState:
     body: dict[str, object] | None = None
-    if normalized_mod_ids or normalized_modpack_ids:
+    if normalized_mod_ids or normalized_modpack_ids or normalized_game_ids:
         body = {}
         if normalized_mod_ids:
             body["mods_ids"] = normalized_mod_ids
         if normalized_modpack_ids:
             body["modpacks_ids"] = normalized_modpack_ids
+        if normalized_game_ids:
+            body["games_ids"] = normalized_game_ids
 
     url = config.MANAGER_URL.rstrip("/") + "/internal/access/context"
     headers = {"Authorization": f"Bearer {config.ACCESS_CALLBACK_TOKEN}"}
@@ -246,10 +251,12 @@ async def fetch_manager_context(
     *,
     mod_ids: list[int] | int | None = None,
     modpack_ids: list[int] | int | None = None,
+    game_ids: list[int] | int | None = None,
 ) -> AccessState:
     global _manager_context_uncached_inflight
     normalized_mod_ids = _normalize_mod_ids(mod_ids)
     normalized_modpack_ids = _normalize_mod_ids(modpack_ids)
+    normalized_game_ids = _normalize_mod_ids(game_ids)
     ttl = float(config.MANAGER_CONTEXT_CACHE_TTL_SECONDS)
     if ttl <= 0:
         with _manager_context_cache_lock:
@@ -261,6 +268,7 @@ async def fetch_manager_context(
                 request,
                 normalized_mod_ids=normalized_mod_ids,
                 normalized_modpack_ids=normalized_modpack_ids,
+                normalized_game_ids=normalized_game_ids,
             )
         finally:
             with _manager_context_cache_lock:
@@ -270,6 +278,7 @@ async def fetch_manager_context(
         request,
         normalized_mod_ids=normalized_mod_ids,
         normalized_modpack_ids=normalized_modpack_ids,
+        normalized_game_ids=normalized_game_ids,
     )
     loop_id = id(asyncio.get_running_loop())
     inflight_key = (loop_id, cache_key)
@@ -293,6 +302,7 @@ async def fetch_manager_context(
                     request,
                     normalized_mod_ids=normalized_mod_ids,
                     normalized_modpack_ids=normalized_modpack_ids,
+                    normalized_game_ids=normalized_game_ids,
                 )
             )
             _manager_context_inflight[inflight_key] = task

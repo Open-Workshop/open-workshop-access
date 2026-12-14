@@ -23,6 +23,7 @@ from open_workshop_access.contracts.state import (
     AccessModEntry,
     AccessModpackEntry,
     AccessState,
+    AccessGameEntry,
 )
 
 
@@ -99,6 +100,12 @@ INTERNAL_STATE_FIELDS = (
     "admin",
     "create_reactions",
     "mute_users",
+    "publish_games",
+    "change_self_games",
+    "change_games",
+    "change_authorship_games",
+    "delete_games",
+    "games",
     "publish_mods",
     "change_authorship_mods",
     "change_self_mods",
@@ -244,6 +251,24 @@ class ManagerContextCacheTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(first_context.mods[0].mod_id, 1)
         self.assertEqual(second_context.mods[0].mod_id, 2)
         self.assertEqual(request_mock.await_count, 2)
+
+    async def test_cache_key_includes_requested_game_ids(self) -> None:
+        request = self.make_request()
+        callback = AsyncMock(side_effect=[
+            make_context(games=[AccessGameEntry(game_id=1, owner=True)]),
+            make_context(games=[AccessGameEntry(game_id=2)]),
+        ])
+        with (
+            patch.object(manager_client.config, "MANAGER_CONTEXT_CACHE_TTL_SECONDS", 1.0),
+            patch.object(manager_client, "_request_manager_context", callback),
+        ):
+            first = await manager_client.fetch_manager_context(request, game_ids=[1])
+            second = await manager_client.fetch_manager_context(request, game_ids=[2])
+            cached = await manager_client.fetch_manager_context(request, game_ids=[1])
+        self.assertTrue(first.games[0].owner)
+        self.assertEqual(second.games[0].game_id, 2)
+        self.assertTrue(cached.games[0].owner)
+        self.assertEqual(callback.await_count, 2)
 
     async def test_cache_is_bounded_lru_and_keys_do_not_store_cookies(self) -> None:
         request = self.make_request()
@@ -788,7 +813,7 @@ class AccessEndpointTests(unittest.TestCase):
                         "Администратор может управлять жанрами.",
                     )
 
-    def test_game_routes_return_admin_template(self) -> None:
+    def test_game_routes_deny_unprivileged_account(self) -> None:
         context = make_context(admin=False)
 
         for method, path in (("PUT", "/game"), ("POST", "/game/5")):
@@ -807,19 +832,52 @@ class AccessEndpointTests(unittest.TestCase):
                     self.assertEqual(body["add"]["reason_code"], "forbidden")
                     self.assertEqual(
                         body["add"]["reason"],
-                        "Для добавления игр в каталог нужны права администратора.",
+                        "Учетной записи недоступно добавление игр в каталог.",
                     )
                 else:
                     self.assertFalse(body["edit"]["title"]["value"])
                     self.assertFalse(body["delete"]["value"])
                     self.assertEqual(
                         body["edit"]["title"]["reason"],
-                        "Для редактирования игры нужны права администратора.",
+                        "Учетной записи недоступно редактирование игры.",
                     )
                     self.assertEqual(
                         body["delete"]["reason"],
-                        "Для удаления игры из каталога нужны права администратора.",
+                        "Учетной записи недоступно удаление игры.",
                     )
+
+    def test_game_rights_are_scoped_to_role_and_game(self) -> None:
+        cases = [
+            (make_context(games=[AccessGameEntry(game_id=5, owner=True)]), (True, True, True)),
+            (make_context(change_self_games=True, games=[AccessGameEntry(game_id=5, member=True)]), (True, False, False)),
+            (make_context(change_self_games=False, games=[AccessGameEntry(game_id=5, member=True)]), (False, False, False)),
+            (make_context(change_self_games=True, games=[AccessGameEntry(game_id=6, owner=True)]), (False, False, False)),
+            (make_context(change_games=True, games=[AccessGameEntry(game_id=5)]), (True, False, False)),
+            (make_context(change_authorship_games=True, games=[AccessGameEntry(game_id=5)]), (False, True, False)),
+            (make_context(delete_games=True, games=[AccessGameEntry(game_id=5)]), (False, False, True)),
+            (make_context(games=[AccessGameEntry(game_id=5, condition=1, owner=True)]), (False, False, False)),
+            (make_context(authenticated=False, admin=True, games=[AccessGameEntry(game_id=5, owner=True)]), (False, False, False)),
+        ]
+        for context, expected in cases:
+            with self.subTest(context=context):
+                with patch.object(manager_client, "fetch_manager_context", AsyncMock(return_value=context)) as fetch:
+                    result = self.request("POST", "/game/5", json={}).json()
+                fetch.assert_awaited_once()
+                self.assertEqual(fetch.await_args.kwargs["game_ids"], [5])
+                self.assertEqual((result["edit"]["tags"]["value"], result["edit"]["authors"]["value"], result["delete"]["value"]), expected)
+
+    def test_game_creation_right_is_distinct_from_admin(self) -> None:
+        contexts = [
+            (make_context(publish_games=True), True),
+            (make_context(publish_games=False), False),
+            (make_context(publish_games=True, mute_until=datetime.datetime.now() + datetime.timedelta(hours=1)), False),
+            (make_context(authenticated=False, publish_games=True), False),
+        ]
+        for context, expected in contexts:
+            with self.subTest(context=context):
+                with patch.object(manager_client, "fetch_manager_context", AsyncMock(return_value=context)):
+                    result = self.request("PUT", "/game", json={}).json()
+                self.assertEqual(result["add"]["value"], expected)
 
     def test_profile_self_returns_cooldown_reason(self) -> None:
         now = datetime.datetime.now()

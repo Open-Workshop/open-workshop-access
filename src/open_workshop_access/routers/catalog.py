@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import datetime
+
 from fastapi import APIRouter, Path, Request
 
 from open_workshop_access import manager_client
@@ -71,17 +73,18 @@ async def genres(request: Request) -> SimpleCrudResponse:
 async def game_add(request: Request) -> GameAddResponse:
     context = await manager_client.fetch_manager_context(request)
     public_context = context.to_public_context()
-    can_manage = bool(context.admin)
+    muted = bool(context.mute_until and context.mute_until > datetime.datetime.now())
+    can_manage = bool(context.authenticated and (context.admin or (context.publish_games and not muted)))
     return GameAddResponse(
         **public_context.model_dump(exclude_none=True),
         add=BaseRight(
             value=can_manage,
             reason=_admin_only_reason(
                 can_manage,
-                "Администратор может добавлять игры в каталог.",
-                "Для добавления игр в каталог нужны права администратора.",
+                "Учетная запись может добавлять игры в каталог.",
+                "Учетной записи недоступно добавление игр в каталог.",
             ),
-            reason_code="admin" if can_manage else "forbidden",
+            reason_code="publish" if can_manage else "forbidden",
         ),
     )
 
@@ -96,18 +99,26 @@ async def game(
     request: Request,
     game_id: int = Path(..., description="ID игры/приложения"),
 ) -> GameResponse:
-    _ = game_id
-    context = await manager_client.fetch_manager_context(request)
+    context = await manager_client.fetch_manager_context(request, game_ids=[game_id])
     public_context = context.to_public_context()
-    can_manage = bool(context.admin)
+    entry = next((game for game in context.games or [] if game.game_id == game_id), None)
+    muted = bool(context.mute_until and context.mute_until > datetime.datetime.now())
+    admin = bool(context.authenticated and context.admin)
+    active = bool(entry is not None and entry.condition == 0)
+    allowed = bool(context.authenticated and active and not muted)
+    owner = bool(allowed and entry.owner)
+    member = bool(allowed and entry.member)
+    can_manage = bool(admin or owner or (member and context.change_self_games) or (allowed and context.change_games))
+    can_authors = bool(admin or owner or (allowed and context.change_authorship_games))
+    can_delete = bool(admin or owner or (allowed and context.delete_games))
     game_right = BaseRight(
         value=can_manage,
         reason=_admin_only_reason(
             can_manage,
-            "Администратор может редактировать игру.",
-            "Для редактирования игры нужны права администратора.",
+            "Учетная запись может редактировать игру.",
+            "Учетной записи недоступно редактирование игры.",
         ),
-        reason_code="admin" if can_manage else "forbidden",
+        reason_code="edit" if can_manage else "forbidden",
     )
     return GameResponse(
         **public_context.model_dump(exclude_none=True),
@@ -118,14 +129,15 @@ async def game(
             screenshots=game_right,
             tags=game_right,
             genres=game_right,
+            authors=BaseRight(value=can_authors, reason="Управление авторами игры.", reason_code="authors" if can_authors else "forbidden"),
         ),
         delete=BaseRight(
-            value=can_manage,
+            value=can_delete,
             reason=_admin_only_reason(
-                can_manage,
-                "Администратор может удалять игру из каталога.",
-                "Для удаления игры из каталога нужны права администратора.",
+                can_delete,
+                "Учетная запись может удалить игру.",
+                "Учетной записи недоступно удаление игры.",
             ),
-            reason_code="admin" if can_manage else "forbidden",
+            reason_code="delete" if can_delete else "forbidden",
         ),
     )

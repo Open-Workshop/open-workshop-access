@@ -54,6 +54,7 @@ GAME_EDIT_RESPONSE_EXAMPLE = {
     "screenshots": CRUD_RIGHT_EXAMPLE,
     "tags": CRUD_RIGHT_EXAMPLE,
     "genres": CRUD_RIGHT_EXAMPLE,
+    "authors": CRUD_RIGHT_EXAMPLE,
 }
 
 PROFILE_INFO_RESPONSE_EXAMPLE = {
@@ -211,6 +212,7 @@ class GameEditResponse(BaseModel):
     screenshots: BaseRight
     tags: BaseRight
     genres: BaseRight
+    authors: BaseRight
 
 
 class GameResponse(AccessContext):

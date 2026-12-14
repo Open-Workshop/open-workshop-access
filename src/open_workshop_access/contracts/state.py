@@ -85,6 +85,13 @@ class AccessModel(BaseModel):
         return getattr(self, key, default)
 
 
+class AccessGameEntry(AccessModel):
+    game_id: int
+    condition: int = 0
+    owner: bool = False
+    member: bool = False
+
+
 class AccessModEntry(AccessModel):
     model_config = ConfigDict(
         from_attributes=True,
@@ -145,6 +152,11 @@ class AccessState(AccessContext):
     create_reactions: bool = False
     mute_users: bool = False
 
+    publish_games: bool = False
+    change_self_games: bool = False
+    change_games: bool = False
+    change_authorship_games: bool = False
+    delete_games: bool = False
     publish_mods: bool = False
     change_authorship_mods: bool = False
     change_self_mods: bool = False
@@ -171,6 +183,7 @@ class AccessState(AccessContext):
     change_avatar: bool = False
     vote_for_reputation: bool = False
 
+    games: list[AccessGameEntry] | None = None
     mods: list[AccessModEntry] | None = None
     modpacks: list[AccessModpackEntry] | None = None
 

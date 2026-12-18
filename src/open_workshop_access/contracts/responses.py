@@ -193,6 +193,10 @@ class ModpackAddResponse(AccessContext):
     anonymous_add: BaseRight
 
 
+class AdminAccessResponse(AccessContext):
+    allowed: BaseRight
+
+
 class SimpleCrudResponse(AccessContext):
     model_config = ConfigDict(
         json_schema_extra={"example": SIMPLE_CRUD_RESPONSE_EXAMPLE}

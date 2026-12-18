@@ -803,34 +803,17 @@ class AccessEndpointTests(unittest.TestCase):
         self.assertFalse(body["1"]["edit"]["authors"]["value"])
         self.assertTrue(body["2"]["edit"]["authors"]["value"])
 
-    def test_tags_and_genres_return_admin_crud_rights(self) -> None:
-        context = make_context(admin=True)
-
-        for path in ("/tags", "/genres"):
-            with self.subTest(path=path):
-                with patch.object(
-                    manager_client,
-                    "fetch_manager_context",
-                    AsyncMock(return_value=context),
-                ):
-                    response = self.request("PATCH", path, json={})
-
+    def test_admin_check_is_explicit_and_genres_remain_admin_only(self) -> None:
+        for admin in (False, True):
+            with self.subTest(admin=admin), patch.object(
+                manager_client, "fetch_manager_context", AsyncMock(return_value=make_context(admin=admin))
+            ):
+                response = self.request("GET", "/admin")
                 self.assertEqual(response.status_code, 200)
-                body = response.json()
-                self.assertTrue(body["add"]["value"])
-                self.assertTrue(body["edit"]["value"])
-                self.assertTrue(body["delete"]["value"])
-                self.assertEqual(body["add"]["reason_code"], "admin")
-                if path == "/tags":
-                    self.assertEqual(
-                        body["add"]["reason"],
-                        "Администратор может управлять тегами.",
-                    )
-                else:
-                    self.assertEqual(
-                        body["add"]["reason"],
-                        "Администратор может управлять жанрами.",
-                    )
+                self.assertEqual(response.json()["allowed"]["value"], admin)
+                response = self.request("PATCH", "/genres", json={})
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.json()["add"]["value"], admin)
 
     def test_game_routes_deny_unprivileged_account(self) -> None:
         context = make_context(admin=False)

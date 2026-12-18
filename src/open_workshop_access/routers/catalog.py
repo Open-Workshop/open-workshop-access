@@ -6,6 +6,7 @@ from fastapi import APIRouter, Path, Request
 
 from open_workshop_access import manager_client
 from open_workshop_access.contracts.responses import (
+    AdminAccessResponse,
     BaseRight,
     GameAddResponse,
     GameEditResponse,
@@ -42,15 +43,23 @@ def _crud_response(context: AccessState, subject: str) -> SimpleCrudResponse:
     )
 
 
-@router.patch(
-    "/tags",
-    summary="Get tags access permissions",
-    response_model=SimpleCrudResponse,
+@router.get(
+    "/admin",
+    summary="Check administrator access",
+    response_model=AdminAccessResponse,
     response_model_exclude_none=True,
 )
-async def tags(request: Request) -> SimpleCrudResponse:
+async def admin_access(request: Request) -> AdminAccessResponse:
     context = await manager_client.fetch_manager_context(request)
-    return _crud_response(context, "тегами")
+    allowed = bool(context.authenticated and context.admin)
+    return AdminAccessResponse(
+        **context.to_public_context().model_dump(exclude_none=True),
+        allowed=BaseRight(
+            value=allowed,
+            reason="Учетная запись является администратором." if allowed else "Требуются права администратора.",
+            reason_code="admin" if allowed else "forbidden",
+        ),
+    )
 
 
 @router.patch(

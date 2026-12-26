@@ -1,9 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
-import hmac
-import secrets
 import sys
 from collections import OrderedDict
 from dataclasses import dataclass
@@ -18,9 +15,8 @@ from open_workshop_access import settings as config
 from open_workshop_access.contracts.state import AccessState
 
 
-_ManagerContextCacheKey = tuple[bytes, bytes, tuple[int, ...], tuple[int, ...], tuple[int, ...]]
+_ManagerContextCacheKey = tuple[tuple[int, ...], tuple[int, ...], tuple[int, ...]]
 _ManagerContextInflightKey = tuple[int, _ManagerContextCacheKey]
-_cache_key_secret = secrets.token_bytes(32)
 
 
 @dataclass(frozen=True)
@@ -82,22 +78,6 @@ def _normalize_mod_ids(mod_ids: list[int] | int | None) -> list[int]:
     if isinstance(mod_ids, int):
         return [mod_ids]
     return [int(mod_id) for mod_id in mod_ids]
-
-
-def _manager_context_cache_key(
-    request: Request,
-    *,
-    normalized_mod_ids: list[int],
-    normalized_modpack_ids: list[int],
-    normalized_game_ids: list[int] | tuple[int, ...] = (),
-) -> _ManagerContextCacheKey:
-    return (
-        hmac.digest(_cache_key_secret, request.cookies.get("accessToken", "").encode("utf-8"), hashlib.sha256),
-        hmac.digest(_cache_key_secret, request.cookies.get("refreshToken", "").encode("utf-8"), hashlib.sha256),
-        tuple(normalized_mod_ids),
-        tuple(normalized_modpack_ids),
-        tuple(normalized_game_ids),
-    )
 
 
 def _cache_weight(key: _ManagerContextCacheKey, value: AccessState, budget: int) -> int:
@@ -164,8 +144,12 @@ def _remember_manager_context_result(
         weight = 0
     else:
         value = task.result()
-        budget = max(0, int(config.MANAGER_CONTEXT_CACHE_MAX_BYTES))
-        weight = _cache_weight(cache_key, value, budget)
+        if value.authenticated:
+            value = None
+            weight = 0
+        else:
+            budget = max(0, int(config.MANAGER_CONTEXT_CACHE_MAX_BYTES))
+            weight = _cache_weight(cache_key, value, budget)
     with _manager_context_cache_lock:
         if _manager_context_inflight.get(inflight_key) is not task:
             return
@@ -258,7 +242,9 @@ async def fetch_manager_context(
     normalized_modpack_ids = _normalize_mod_ids(modpack_ids)
     normalized_game_ids = _normalize_mod_ids(game_ids)
     ttl = float(config.MANAGER_CONTEXT_CACHE_TTL_SECONDS)
-    if ttl <= 0:
+    # A previous account snapshot cannot authorize a new request after a
+    # session revocation, role change, or edit to an object's access.
+    if ttl <= 0 or _session_cookies(request):
         with _manager_context_cache_lock:
             if len(_manager_context_inflight) + _manager_context_uncached_inflight >= max(1, config.MANAGER_CONTEXT_MAX_INFLIGHT):
                 raise ManagerCallbackError("Manager callback capacity reached", status_code=503)
@@ -274,11 +260,10 @@ async def fetch_manager_context(
             with _manager_context_cache_lock:
                 _manager_context_uncached_inflight -= 1
 
-    cache_key = _manager_context_cache_key(
-        request,
-        normalized_mod_ids=normalized_mod_ids,
-        normalized_modpack_ids=normalized_modpack_ids,
-        normalized_game_ids=normalized_game_ids,
+    cache_key = (
+        tuple(normalized_mod_ids),
+        tuple(normalized_modpack_ids),
+        tuple(normalized_game_ids),
     )
     loop_id = id(asyncio.get_running_loop())
     inflight_key = (loop_id, cache_key)

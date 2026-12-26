@@ -167,8 +167,8 @@ class ManagerContextCacheTests(unittest.IsolatedAsyncioTestCase):
     def make_request(
         self,
         *,
-        access_token: str = "access-token",
-        refresh_token: str = "refresh-token",
+        access_token: str = "",
+        refresh_token: str = "",
     ):
         return SimpleNamespace(
             cookies={
@@ -177,11 +177,15 @@ class ManagerContextCacheTests(unittest.IsolatedAsyncioTestCase):
             }
         )
 
+    @staticmethod
+    def anonymous_context(**data):
+        return make_context(**{"authenticated": False, "owner_id": -1, **data})
+
     async def test_concurrent_requests_share_inflight_manager_callback(self) -> None:
         request = self.make_request()
         started = asyncio.Event()
         release = asyncio.Event()
-        context = make_context(owner_id=15)
+        context = self.anonymous_context(owner_id=15)
 
         async def request_context(*args, **kwargs):
             started.set()
@@ -209,8 +213,8 @@ class ManagerContextCacheTests(unittest.IsolatedAsyncioTestCase):
         request = self.make_request()
         now = 100.0
         contexts = [
-            make_context(owner_id=1),
-            make_context(owner_id=2),
+            self.anonymous_context(owner_id=1),
+            self.anonymous_context(owner_id=2),
         ]
         request_mock = AsyncMock(side_effect=contexts)
 
@@ -232,31 +236,31 @@ class ManagerContextCacheTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(third_context.owner_id, 2)
         self.assertEqual(request_mock.await_count, 2)
 
-    async def test_revoked_session_is_rechecked_after_cached_context_expires(self) -> None:
-        request = self.make_request()
-        now = 100.0
-        callback = AsyncMock(side_effect=[
-            make_context(authenticated=True, owner_id=7),
-            make_context(authenticated=False, owner_id=-1),
-        ])
-        with (
-            patch.object(manager_client.config, "MANAGER_CONTEXT_CACHE_TTL_SECONDS", 1.0),
-            patch.object(manager_client, "monotonic", side_effect=lambda: now),
-            patch.object(manager_client, "_request_manager_context", callback),
-        ):
-            self.assertTrue((await manager_client.fetch_manager_context(request)).authenticated)
-            now = 100.9
-            self.assertTrue((await manager_client.fetch_manager_context(request)).authenticated)
-            now = 101.0
-            self.assertFalse((await manager_client.fetch_manager_context(request)).authenticated)
-            self.assertEqual(callback.await_count, 2)
+    async def test_account_permissions_are_rechecked_before_cache_ttl_expires(self) -> None:
+        for cookie in ("access_token", "refresh_token"):
+            with self.subTest(cookie=cookie):
+                request = self.make_request(**{cookie: "session"})
+                callback = AsyncMock(side_effect=[
+                    make_context(admin=True),
+                    make_context(admin=False),
+                    self.anonymous_context(),
+                ])
+                with (
+                    patch.object(manager_client.config, "MANAGER_CONTEXT_CACHE_TTL_SECONDS", 60.0),
+                    patch.object(manager_client, "_request_manager_context", callback),
+                ):
+                    self.assertTrue((await manager_client.fetch_manager_context(request)).admin)
+                    self.assertFalse((await manager_client.fetch_manager_context(request)).admin)
+                    self.assertFalse((await manager_client.fetch_manager_context(request)).authenticated)
+                self.assertEqual(callback.await_count, 3)
+                self.assertEqual(len(manager_client._manager_context_cache), 0)
 
     async def test_cache_key_includes_requested_mod_ids(self) -> None:
         request = self.make_request()
         request_mock = AsyncMock(
             side_effect=[
-                make_context(owner_id=1, mods=[make_mod(1)]),
-                make_context(owner_id=1, mods=[make_mod(2)]),
+                self.anonymous_context(owner_id=1, mods=[make_mod(1)]),
+                self.anonymous_context(owner_id=1, mods=[make_mod(2)]),
             ]
         )
 
@@ -274,8 +278,8 @@ class ManagerContextCacheTests(unittest.IsolatedAsyncioTestCase):
     async def test_cache_key_includes_requested_game_ids(self) -> None:
         request = self.make_request()
         callback = AsyncMock(side_effect=[
-            make_context(games=[AccessGameEntry(game_id=1, owner=True)]),
-            make_context(games=[AccessGameEntry(game_id=2)]),
+            self.anonymous_context(games=[AccessGameEntry(game_id=1, owner=True)]),
+            self.anonymous_context(games=[AccessGameEntry(game_id=2)]),
         ])
         with (
             patch.object(manager_client.config, "MANAGER_CONTEXT_CACHE_TTL_SECONDS", 1.0),
@@ -289,9 +293,9 @@ class ManagerContextCacheTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(cached.games[0].owner)
         self.assertEqual(callback.await_count, 2)
 
-    async def test_cache_is_bounded_lru_and_keys_do_not_store_cookies(self) -> None:
+    async def test_anonymous_cache_is_bounded_lru(self) -> None:
         request = self.make_request()
-        request_mock = AsyncMock(side_effect=[make_context(owner_id=i) for i in range(4)])
+        request_mock = AsyncMock(side_effect=[self.anonymous_context(owner_id=i) for i in range(4)])
         with (
             patch.object(manager_client.config, "MANAGER_CONTEXT_CACHE_TTL_SECONDS", 60.0),
             patch.object(manager_client.config, "MANAGER_CONTEXT_CACHE_MAX_ENTRIES", 2),
@@ -306,15 +310,13 @@ class ManagerContextCacheTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(request_mock.await_count, 4)
             self.assertEqual(len(manager_client._manager_context_cache), 2)
             self.assertLessEqual(manager_client._manager_context_cache_bytes, 100_000)
-            for key in manager_client._manager_context_cache:
-                self.assertIsInstance(key[0], bytes)
-                self.assertIsInstance(key[1], bytes)
-                self.assertNotIn("access-token", repr(key))
-                self.assertNotIn("refresh-token", repr(key))
+            self.assertEqual(set(manager_client._manager_context_cache), {
+                ((2,), (), ()), ((3,), (), ()),
+            })
 
     async def test_oversized_context_is_not_cached(self) -> None:
         request = self.make_request()
-        request_mock = AsyncMock(return_value=make_context(mods=[make_mod(i) for i in range(20)]))
+        request_mock = AsyncMock(return_value=self.anonymous_context(mods=[make_mod(i) for i in range(20)]))
         with (
             patch.object(manager_client.config, "MANAGER_CONTEXT_CACHE_TTL_SECONDS", 60.0),
             patch.object(manager_client.config, "MANAGER_CONTEXT_CACHE_MAX_BYTES", 256),
@@ -334,7 +336,7 @@ class ManagerContextCacheTests(unittest.IsolatedAsyncioTestCase):
         async def callback(*_args, **_kwargs):
             started.set()
             await release.wait()
-            return make_context()
+            return self.anonymous_context()
 
         callback_mock = AsyncMock(side_effect=callback)
         with (
@@ -384,7 +386,7 @@ class ManagerContextCacheTests(unittest.IsolatedAsyncioTestCase):
         request = self.make_request()
         callback = AsyncMock(side_effect=[
             manager_client.ManagerCallbackError("unavailable", status_code=503),
-            make_context(owner_id=9),
+            self.anonymous_context(owner_id=9),
         ])
         with (
             patch.object(manager_client.config, "MANAGER_CONTEXT_CACHE_TTL_SECONDS", 60.0),

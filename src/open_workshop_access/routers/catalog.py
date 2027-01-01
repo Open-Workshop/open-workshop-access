@@ -129,7 +129,17 @@ async def game(
         ),
         reason_code="edit" if can_manage else "forbidden",
     )
+    can_publish_stub = active and (admin or owner)
     return GameResponse(
+        publish_stub=BaseRight(
+            value=can_publish_stub,
+            reason=_admin_only_reason(
+                can_publish_stub,
+                "Можно опубликовать страницу мода без файла.",
+                "Для публикации без файла нужны права владельца игры или администратора.",
+            ),
+            reason_code="publish_stub" if can_publish_stub else "forbidden",
+        ),
         **public_context.model_dump(exclude_none=True),
         edit=GameEditResponse(
             title=game_right,

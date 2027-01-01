@@ -253,6 +253,11 @@ def _mod_response(
         reason_code="edit" if can_edit else "forbidden",
     )
 
+    can_view_sizes = bool(
+        context.authenticated
+        and mod_entry is not None
+        and (mod_entry.owner or mod_entry.member or can_moderate_game or is_admin)
+    )
     return ModResponse(
         **public_context.model_dump(exclude_none=True),
         info=BaseRight(
@@ -264,6 +269,15 @@ def _mod_response(
             value=can_catalog,
             reason=_mod_catalog_reason(context, mod_entry, can_catalog),
             reason_code="catalog" if can_catalog else "hidden",
+        ),
+        sizes=BaseRight(
+            value=can_view_sizes,
+            reason=(
+                "Доступна статистика всех билдов мода."
+                if can_view_sizes
+                else "Статистика доступна авторам мода, модераторам игры и администраторам сайта."
+            ),
+            reason_code="sizes" if can_view_sizes else "forbidden",
         ),
         edit=ModEditResponse(
             title=edit_right,

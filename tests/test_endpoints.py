@@ -569,6 +569,28 @@ class AccessEndpointTests(unittest.TestCase):
         )
         self.assertEqual(body["delete"]["reason"], "Вы можете удалить свой мод.")
 
+    def test_mod_sizes_are_scoped_to_the_mod_and_game(self) -> None:
+        entries = [
+            make_mod(1, owner=True),
+            make_mod(2, member=True),
+            AccessModEntry(mod_id=3, game_permissions="mod:delete:game=1"),
+            make_mod(4),
+            AccessModEntry(mod_id=5, game_permissions="mod:admin:game=0"),
+        ]
+        for settings, allowed in [
+            (dict(authenticated=False), set()),
+            (dict(change_mods=True), {1, 2, 3}),
+            (dict(admin=True), {1, 2, 3, 4, 5}),
+        ]:
+            context = make_context(mods=entries, **settings)
+            with self.subTest(settings=settings), patch.object(
+                manager_client, "fetch_manager_context", AsyncMock(return_value=context)
+            ):
+                rows = self.request("POST", "/mods", json={"mods_ids": [1, 2, 3, 4, 5, 6]}).json()
+                self.assertEqual({int(i) for i, row in rows.items() if row["sizes"]["value"]}, allowed)
+                single = self.request("POST", "/mod/4", json={"author_id": 7, "mode": False})
+                self.assertEqual(single.json()["sizes"]["value"], 4 in allowed)
+
     def test_modpack_access_returns_owner_and_author_rules(self) -> None:
         context = make_context(
             change_self_modpacks=True,
@@ -869,6 +891,21 @@ class AccessEndpointTests(unittest.TestCase):
                 fetch.assert_awaited_once()
                 self.assertEqual(fetch.await_args.kwargs["game_ids"], [5])
                 self.assertEqual((result["edit"]["tags"]["value"], result["edit"]["authors"]["value"], result["delete"]["value"]), expected)
+
+    def test_public_stub_requires_an_active_game_and_an_owner_or_admin(self) -> None:
+        for rights, entry, allowed in [
+            ({"admin": True}, {}, True),
+            ({}, {"owner": True}, True),
+            ({"change_games": True}, {"member": True}, False),
+            ({"admin": True, "authenticated": False}, {"owner": True}, False),
+            ({"admin": True}, {"condition": 1}, False),
+        ]:
+            context = make_context(games=[AccessGameEntry(game_id=5, **entry)], **rights)
+            with self.subTest(rights=rights, entry=entry), patch.object(
+                manager_client, "fetch_manager_context", AsyncMock(return_value=context)
+            ):
+                response = self.request("POST", "/game/5", json={})
+                self.assertEqual(response.json()["publish_stub"]["value"], allowed)
 
     def test_game_creation_right_is_distinct_from_admin(self) -> None:
         contexts = [

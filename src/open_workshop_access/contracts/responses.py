@@ -79,6 +79,7 @@ MOD_RESPONSE_EXAMPLE = {
     "edit": MOD_EDIT_RESPONSE_EXAMPLE,
     "delete": BASE_RIGHT_EXAMPLE,
     "download": BASE_RIGHT_EXAMPLE,
+    "sizes": BASE_RIGHT_EXAMPLE,
 }
 
 MODPACK_RESPONSE_EXAMPLE = {
@@ -109,6 +110,7 @@ SIMPLE_CRUD_RESPONSE_EXAMPLE = {
 }
 
 GAME_RESPONSE_EXAMPLE = {
+    "publish_stub": BASE_RIGHT_EXAMPLE,
     **ACCESS_CONTEXT_EXAMPLE,
     "edit": GAME_EDIT_RESPONSE_EXAMPLE,
     "delete": CRUD_RIGHT_EXAMPLE,
@@ -168,6 +170,7 @@ class ModResponse(AccessContext):
     edit: ModEditResponse
     delete: BaseRight
     download: BaseRight
+    sizes: BaseRight
 
 
 class ModpackResponse(AccessContext):
@@ -220,6 +223,7 @@ class GameEditResponse(BaseModel):
 
 
 class GameResponse(AccessContext):
+    publish_stub: BaseRight
     model_config = ConfigDict(json_schema_extra={"example": GAME_RESPONSE_EXAMPLE})
 
     edit: GameEditResponse
